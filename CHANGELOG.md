@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- New option **Icon above quest objects**: the game's interact icon is shown above objects you still need for an open quest objective. Objects are recognised by name against your quest log, and learned by ID the first time they drop a quest item. The icon goes away once the objective is finished.
+- `/shm live` now also shows whether the target counts as a quest object and lists the open objectives.
+- Options (herbs, ore, corpses, quest objects, icon size, minimap button position) are now saved per character. Each character starts with the settings you had before. Learned nodes and the backup of your game settings stay shared by all characters on the account.
+
 ## 1.0.0
 
 - Initial release: the game's interact icon is shown above the nearest herb, ore vein or skinnable corpse, and on nothing else.

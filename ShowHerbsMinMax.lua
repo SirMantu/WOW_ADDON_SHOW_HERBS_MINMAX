@@ -42,18 +42,24 @@ local LIVE_CVARS = {
     graphicsOutlineMode = "2",         -- object outlines; the soft target icon may need them
 }
 
+-- per character (ShowHerbsMinMaxCharDB): the options
 local DEFAULTS = {
     showHerbs = true,
     showMines = true,
     showSkin = true,
+    showQuest = true,
     iconScale = 100,
-    sizeBase = {},     -- sizeBase[cvar] = the game's value before scaling
-    learnedIDs = {},   -- learnedIDs[object entry ID] = "herb" | "mine"
-    savedCVars = nil,  -- the player's own values, restored when everything is switched off
     minimapAngle = 200,
 }
+-- per account (ShowHerbsMinMaxDB): game settings are account wide, and so is what was learned
+local ACCOUNT_DEFAULTS = {
+    sizeBase = {},     -- sizeBase[cvar] = the game's value before scaling
+    learnedIDs = {},   -- learnedIDs[object entry ID] = "herb" | "mine"
+    questObjects = {}, -- questObjects[object entry ID] = name of the quest item it gave
+    savedCVars = nil,  -- the player's own values, restored when everything is switched off
+}
 
-local db
+local db, gdb   -- character options, account data
 local function Print(...) print("|cff40ff40ShowHerbsMinMax:|r", ...) end
 
 -- ===== Helpers =====
@@ -77,18 +83,27 @@ end
 
 local function InitDB()
     ShowHerbsMinMaxDB = ShowHerbsMinMaxDB or {}
-    db = ShowHerbsMinMaxDB
-    if db.showIcons == false then   -- older versions: one main switch
-        db.showHerbs, db.showMines, db.showSkin = false, false, false
+    gdb = ShowHerbsMinMaxDB
+    if gdb.showIcons == false then   -- older versions: one main switch
+        gdb.showHerbs, gdb.showMines, gdb.showSkin, gdb.showQuest = false, false, false, false
     end
-    db.showIcons, db.types, db.learned = nil, nil, nil
+    gdb.showIcons, gdb.types, gdb.learned = nil, nil, nil
+    for k, v in pairs(ACCOUNT_DEFAULTS) do
+        if gdb[k] == nil then gdb[k] = type(v) == "table" and {} or v end
+    end
+
+    -- a character without its own settings yet starts from the old account-wide options
+    ShowHerbsMinMaxCharDB = ShowHerbsMinMaxCharDB or {}
+    db = ShowHerbsMinMaxCharDB
     for k, v in pairs(DEFAULTS) do
-        if db[k] == nil then db[k] = type(v) == "table" and {} or v end
+        if db[k] == nil then
+            if gdb[k] ~= nil then db[k] = gdb[k] else db[k] = v end
+        end
     end
     db.iconScale = math.max(ICON_MIN, math.min(ICON_MAX, tonumber(db.iconScale) or 100))
 end
 
-local function AnyOn() return db.showHerbs or db.showMines or db.showSkin end
+local function AnyOn() return db.showHerbs or db.showMines or db.showSkin or db.showQuest end
 
 local function ObjectEntry(guid)
     if type(guid) ~= "string" then return nil end
@@ -108,7 +123,7 @@ end
 -- "herb" / "mine" or nil
 local function NodeKind(guid)
     local entry = ObjectEntry(guid)
-    return entry and (KIND[entry] or db.learnedIDs[entry])
+    return entry and (KIND[entry] or gdb.learnedIDs[entry])
 end
 
 -- ===== Skinnable corpses: dead soft target with the "Skinnable" tooltip line =====
@@ -152,22 +167,112 @@ local function IsSkinnable(guid)
     return skinCache.result
 end
 
+-- ===== Quest objects: objects you still need for an unfinished quest objective =====
+-- Found two ways: the object's name matches an open objective ("Bundle of Wood: 0/5"), or
+-- the object gave you a quest item once (learned on loot). The icon disappears again when
+-- the objective is finished or the quest is gone.
+local objectives, objectivesDirty = {}, true   -- lowercased names of unfinished objectives
+local questVersion = 0                         -- bumped on every quest log change
+
+local function ObjectiveName(text)
+    if type(text) ~= "string" then return nil end
+    text = text:gsub("%d+%s*/%s*%d+", ""):gsub("^[%s:%-]+", ""):gsub("[%s:%-]+$", "")
+    return text ~= "" and text:lower() or nil
+end
+
+local function RebuildObjectives()
+    objectivesDirty = false
+    wipe(objectives)
+    if not (GetNumQuestLogEntries and GetQuestLogTitle and GetNumQuestLeaderBoards) then return end
+    local count = GetNumQuestLogEntries() or 0
+    for i = 1, count do
+        local _, _, _, isHeader, _, isComplete = GetQuestLogTitle(i)
+        if not isHeader and isComplete ~= 1 and isComplete ~= true then
+            for j = 1, GetNumQuestLeaderBoards(i) or 0 do
+                local text, _, finished = GetQuestLogLeaderBoard(j, i)
+                local name = not finished and ObjectiveName(Clean(text))
+                if name then objectives[#objectives + 1] = name end
+            end
+        end
+    end
+end
+
+-- true if this name (object or item) belongs to an unfinished objective
+local function NeededForQuest(name)
+    if type(name) ~= "string" or name == "" then return false end
+    if objectivesDirty then RebuildObjectives() end
+    name = name:lower()
+    for _, o in ipairs(objectives) do
+        if o == name
+            or (#name >= 4 and o:find(name, 1, true))
+            or (#o >= 4 and name:find(o, 1, true)) then
+            return true
+        end
+    end
+    return false
+end
+
+local questCache = {}   -- result per target, until the target or the quest log changes
+local function IsQuestObject(guid)
+    if not db.showQuest then return false end
+    local entry = ObjectEntry(guid)
+    if not entry then return false end
+    if questCache.guid == guid and questCache.version == questVersion then return questCache.result end
+    local result = NeededForQuest(gdb.questObjects[entry])
+    if not result then
+        local ok, name = pcall(UnitName, "softinteract")
+        result = NeededForQuest(ok and Clean(name) or nil)
+    end
+    questCache.guid, questCache.version, questCache.result = guid, questVersion, result
+    return result
+end
+
+local function IsQuestItem(slot, link)
+    local info = { pcall(GetLootSlotInfo, slot) }
+    if info[1] and info[8] == true then return true end   -- isQuestItem (newer clients)
+    if not link then return false end
+    local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    local item = { pcall(getInfo, link) }
+    -- returns after pcall's ok: [13] = classID (12 = quest), [15] = bindType (4 = quest)
+    return item[1] and (item[13] == 12 or item[15] == 4) or false
+end
+
+-- learn objects that dropped a quest item (LOOT_OPENED)
+local function LearnQuestLoot()
+    for slot = 1, (GetNumLootItems and GetNumLootItems() or 0) do
+        local okL, link = pcall(GetLootSlotLink, slot)
+        link = okL and Clean(link) or nil
+        if IsQuestItem(slot, link) then
+            local okS, source = pcall(GetLootSourceInfo, slot)
+            source = okS and Clean(source) or nil
+            local entry = ObjectEntry(type(source) == "string" and source or SoftGUID())
+            local okI, _, name = pcall(GetLootSlotInfo, slot)
+            name = okI and Clean(name) or nil
+            if entry and not KIND[entry] and type(name) == "string" and gdb.questObjects[entry] ~= name then
+                gdb.questObjects[entry] = name
+                questCache.guid = nil
+                Print("learned object " .. entry .. " as quest object (" .. name .. ")")
+            end
+        end
+    end
+end
+
 -- ===== Game settings =====
 local function ApplyCVars(on)
     if InCombatLockdown() then return end
     if on then
-        db.savedCVars = db.savedCVars or {}
+        gdb.savedCVars = gdb.savedCVars or {}
         for k in pairs(LIVE_CVARS) do   -- save the player's value once per setting
-            if db.savedCVars[k] == nil then db.savedCVars[k] = GetCVar(k) end
+            if gdb.savedCVars[k] == nil then gdb.savedCVars[k] = GetCVar(k) end
         end
         for k, v in pairs(LIVE_CVARS) do
             if GetCVar(k) ~= nil then pcall(SetCVar, k, v) end
         end
-    elseif db.savedCVars then
-        for k, v in pairs(db.savedCVars) do
+    elseif gdb.savedCVars then
+        for k, v in pairs(gdb.savedCVars) do
             if GetCVar(k) ~= nil then pcall(SetCVar, k, v) end
         end
-        db.savedCVars = nil
+        gdb.savedCVars = nil
     end
 end
 
@@ -188,15 +293,15 @@ local function ApplyIconSize(restore)
     for _, c in ipairs(SIZE_CVARS) do
         local current = tonumber(GetCVar(c.name) or "")
         if current then
-            if not db.sizeBase[c.name] and current > 0 then db.sizeBase[c.name] = current end
-            local base = db.sizeBase[c.name]
+            if not gdb.sizeBase[c.name] and current > 0 then gdb.sizeBase[c.name] = current end
+            local base = gdb.sizeBase[c.name]
             if base then
                 local v = restore and base or base * scale
                 pcall(SetCVar, c.name, c.integer and tostring(math.floor(v + 0.5)) or string.format("%.2f", v))
             end
         end
     end
-    if restore then db.sizeBase = {} end
+    if restore then gdb.sizeBase = {} end
 end
 
 -- the game's own soft target icon: "object" (herb / ore), "interact" (corpse) or false (none)
@@ -222,7 +327,8 @@ local function Update()
     if not AnyOn() then iconFrame:Hide(); return end
     local guid = SoftGUID()
     local kind = NodeKind(guid)
-    if (kind == "herb" and db.showHerbs) or (kind == "mine" and db.showMines) then
+    if (kind == "herb" and db.showHerbs) or (kind == "mine" and db.showMines)
+        or (not kind and IsQuestObject(guid)) then
         iconFrame:Hide()
         SetGameIcon("object")
     elseif IsSkinnable(guid) then
@@ -246,6 +352,7 @@ end
 local function ApplyAll()
     gameIcon = nil
     skinCache.guid = nil
+    questCache.guid = nil
     ApplyCVars(AnyOn())
     ApplyIconSize(not AnyOn())
     Update()
@@ -260,7 +367,7 @@ end
 
 local function BuildPanel()
     panel = CreateFrame("Frame", "ShowHerbsMinMaxOptions", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-    panel:SetSize(340, 210)
+    panel:SetSize(340, 236)
     panel:SetPoint("CENTER")
     panel:SetFrameStrata("DIALOG")
     panel:SetBackdrop({
@@ -304,6 +411,7 @@ local function BuildPanel()
     Check("showHerbs", "Icon above herbs")
     Check("showMines", "Icon above ore")
     Check("showSkin", "Icon above skinnable corpses")
+    Check("showQuest", "Icon above quest objects")
 
     -- icon size slider (no template: OptionsSliderTemplate is missing in some clients)
     local slider = CreateFrame("Slider", "ShowHerbsMinMaxSizeSlider", panel)
@@ -406,11 +514,14 @@ SlashCmdList["SHOWHERBSMINMAX"] = function(msg)
     if (msg or ""):lower() == "live" then
         local guid = SoftGUID()
         local okN, name = pcall(UnitName, "softinteract")
-        skinCache.guid = nil
+        skinCache.guid, questCache.guid, objectivesDirty = nil, nil, true
         Print("name: " .. tostring(okN and Clean(name)) .. ", guid: " .. tostring(guid)
             .. ", object id: " .. tostring(ObjectEntry(guid)) .. ", kind: " .. tostring(NodeKind(guid))
-            .. ", skinnable: " .. tostring(IsSkinnable(guid)))
+            .. ", skinnable: " .. tostring(IsSkinnable(guid))
+            .. ", quest object: " .. tostring(IsQuestObject(guid)))
+        Print("open objectives: " .. (#objectives > 0 and table.concat(objectives, "; ") or "none"))
         Print("herbs: " .. tostring(db.showHerbs) .. ", ore: " .. tostring(db.showMines)
+            .. ", quest: " .. tostring(db.showQuest)
             .. ", game icon: " .. tostring(gameIcon)
             .. ", IconGameObject=" .. tostring(GetCVar("SoftTargetIconGameObject"))
             .. ", Interact=" .. tostring(GetCVar("SoftTargetInteract"))
@@ -429,6 +540,8 @@ local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_LOGIN")
 ev:RegisterEvent("PLAYER_REGEN_ENABLED")
 ev:RegisterEvent("UNIT_SPELLCAST_SENT")
+ev:RegisterEvent("QUEST_LOG_UPDATE")
+ev:RegisterEvent("LOOT_OPENED")
 pcall(ev.RegisterEvent, ev, "PLAYER_SOFT_INTERACT_CHANGED")
 ev:SetScript("OnEvent", function(_, event, ...)
     if event == "PLAYER_LOGIN" then
@@ -440,7 +553,8 @@ ev:SetScript("OnEvent", function(_, event, ...)
         end
         Step("spells", RegisterSpells)
         Step("game settings", function()
-            if AnyOn() then ApplyIconSize(); ApplyCVars(true) else ApplyCVars(false) end
+            -- game settings are account wide: another character may have left them changed
+            if AnyOn() then ApplyIconSize(); ApplyCVars(true) else ApplyIconSize(true); ApplyCVars(false) end
         end)
         local elapsedSum, lastError = 0, nil
         ev:SetScript("OnUpdate", function(_, elapsed)
@@ -463,6 +577,11 @@ ev:SetScript("OnEvent", function(_, event, ...)
         local _, newGUID = ...
         newGUID = Clean(newGUID)
         softGUID = type(newGUID) == "string" and newGUID or nil
+    elseif event == "QUEST_LOG_UPDATE" then
+        objectivesDirty = true
+        questVersion = questVersion + 1
+    elseif event == "LOOT_OPENED" then
+        if db.showQuest then LearnQuestLoot() end
     elseif event == "UNIT_SPELLCAST_SENT" then
         -- learn herb / ore object IDs that are not in the lists, from your own gather casts
         local unit, _, _, spellID = ...
@@ -470,8 +589,8 @@ ev:SetScript("OnEvent", function(_, event, ...)
         local name = SpellName(spellID)
         local kind = name and gatherSpells[name]
         local entry = kind and ObjectEntry(SoftGUID())
-        if entry and not KIND[entry] and db.learnedIDs[entry] ~= kind then
-            db.learnedIDs[entry] = kind
+        if entry and not KIND[entry] and gdb.learnedIDs[entry] ~= kind then
+            gdb.learnedIDs[entry] = kind
             Print("learned object " .. entry .. " as " .. kind)
         end
     end
