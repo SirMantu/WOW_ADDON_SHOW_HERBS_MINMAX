@@ -1,10 +1,18 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
-- New option **Icon above quest objects**: the game's interact icon is shown above objects you still need for an open quest objective. Objects are recognised by name against your quest log, and learned by ID the first time they drop a quest item. The icon goes away once the objective is finished.
-- `/shm live` now also shows whether the target counts as a quest object and lists the open objectives.
-- Options (herbs, ore, corpses, quest objects, icon size, minimap button position) are now saved per character. Each character starts with the settings you had before. Learned nodes and the backup of your game settings stay shared by all characters on the account.
+- **New: icon above quest objects.** Objects you still need for an unfinished quest objective now get the same kind of icon as herbs and ore.
+  - New option "Icon above quest objects" (**on by default**).
+  - Objects are recognised when their name matches an open objective in your quest log (e.g. "Bundle of Wood: 0/5").
+  - Objects with a different name are learned the first time you loot a quest item from them. The chat tells you when that happens.
+  - The icon disappears once the objective is finished or the quest is no longer in your quest log.
+  - Quests under collapsed headers in the quest log are not checked, so keep the headers open.
+- **New: settings per character.** The icon options, the icon size and the position of the minimap button are now saved for each character.
+  - Each character starts with the settings you had before the update.
+  - Learned herbs, ore and quest objects are still shared by all characters on the account, and so is the backup of your own game settings.
+- `/shm live` now also shows whether the target is a quest object, and lists your open quest objectives.
+- **Restart the game after updating.** A `/reload` is not enough for the settings per character to be saved.
 
 ## 1.0.0
 
