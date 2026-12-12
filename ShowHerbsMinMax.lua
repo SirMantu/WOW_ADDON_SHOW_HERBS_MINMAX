@@ -8,6 +8,8 @@ local HERB_IDS = {
     1617, 1618, 1619, 1620, 1621, 1622, 1623, 1624, 1628, 2041, 2042, 2043, 2044, 2045, 2046, 2866,
     3724, 3725, 3726, 3727, 3729, 3730,
     142140, 142141, 142142, 142143, 142144, 142145, 176583, 176584, 176586, 176587, 176588, 176589,
+    176636, 176637, 176639, 176640, 176641, 176642,   -- Felwood
+    566786, 566788,                                   -- Mount Hyjal: Demonsage, Marefoil
 }
 local MINE_IDS = {
     324, 1731, 1732, 1733, 1734, 1735, 2040, 2047, 3763, 3764, 73940, 73941,
@@ -16,6 +18,15 @@ local MINE_IDS = {
 local KIND = {}   -- object entry ID -> "herb" | "mine"
 for _, id in ipairs(HERB_IDS) do KIND[id] = "herb" end
 for _, id in ipairs(MINE_IDS) do KIND[id] = "mine" end
+
+-- quest objects: object entry ID -> ID of the quest item inside (its name comes from the client)
+local QUEST_ITEMS = {
+    [2068] = 3900,       -- Pupellyverbos Port
+    [140971] = 8443,     -- Gahz'ridian Ornament
+    [176213] = 12938,    -- Blood of Heroes
+    [642129] = 260176,   -- Untainted Seed
+    [644820] = 269920,   -- Hyjal Owl Egg
+}
 
 -- gathering spells (any rank, compared by localized name): learn object IDs not in the lists
 local HERB_SPELL_IDS = { 2366, 2368, 3570, 11993 }
@@ -168,9 +179,9 @@ local function IsSkinnable(guid)
 end
 
 -- ===== Quest objects: objects you still need for an unfinished quest objective =====
--- Found two ways: the object's name matches an open objective ("Bundle of Wood: 0/5"), or
--- the object gave you a quest item once (learned on loot). The icon disappears again when
--- the objective is finished or the quest is gone.
+-- Found three ways: the object is in QUEST_ITEMS, its name matches an open objective
+-- ("Bundle of Wood: 0/5"), or it gave you a quest item once (learned on loot). The icon
+-- disappears again when the objective is finished or the quest is gone.
 local objectives, objectivesDirty = {}, true   -- lowercased names of unfinished objectives
 local questVersion = 0                         -- bumped on every quest log change
 
@@ -212,17 +223,28 @@ local function NeededForQuest(name)
     return false
 end
 
+-- localized item name; nil while the client is still loading the item
+local function ItemName(itemID)
+    local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    local ok, name = pcall(getInfo, itemID)
+    name = ok and Clean(name) or nil
+    return type(name) == "string" and name ~= "" and name or nil
+end
+
 local questCache = {}   -- result per target, until the target or the quest log changes
 local function IsQuestObject(guid)
     if not db.showQuest then return false end
     local entry = ObjectEntry(guid)
     if not entry then return false end
     if questCache.guid == guid and questCache.version == questVersion then return questCache.result end
-    local result = NeededForQuest(gdb.questObjects[entry])
+    local itemID = QUEST_ITEMS[entry]
+    local itemName = itemID and ItemName(itemID)
+    local result = NeededForQuest(itemName) or NeededForQuest(gdb.questObjects[entry])
     if not result then
         local ok, name = pcall(UnitName, "softinteract")
         result = NeededForQuest(ok and Clean(name) or nil)
     end
+    if itemID and not itemName then return result end   -- item still loading: check again
     questCache.guid, questCache.version, questCache.result = guid, questVersion, result
     return result
 end
@@ -248,7 +270,8 @@ local function LearnQuestLoot()
             local entry = ObjectEntry(type(source) == "string" and source or SoftGUID())
             local okI, _, name = pcall(GetLootSlotInfo, slot)
             name = okI and Clean(name) or nil
-            if entry and not KIND[entry] and type(name) == "string" and gdb.questObjects[entry] ~= name then
+            if entry and not KIND[entry] and not QUEST_ITEMS[entry]
+                and type(name) == "string" and gdb.questObjects[entry] ~= name then
                 gdb.questObjects[entry] = name
                 questCache.guid = nil
                 Print("learned object " .. entry .. " as quest object (" .. name .. ")")

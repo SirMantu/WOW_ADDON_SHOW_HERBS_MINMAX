@@ -11,6 +11,9 @@
 - **New: settings per character.** The icon options, the icon size and the position of the minimap button are now saved for each character.
   - Each character starts with the settings you had before the update.
   - Learned herbs, ore and quest objects are still shared by all characters on the account, and so is the backup of your own game settings.
+- **More objects known from the start**, so you no longer have to gather or loot them once first:
+  - Herbs: Sungrass, Gromsblood, Dreamfoil, Mountain Silversage, Plaguebloom and Arthas' Tears in Felwood, and Demonsage and Marefoil in Mount Hyjal.
+  - Quest objects: Pupellyverbos Port, Gahz'ridian Ornament, Blood of Heroes, Untainted Seed and Hyjal Owl Egg.
 - `/shm live` now also shows whether the target is a quest object, and lists your open quest objectives.
 - **Restart the game after updating.** A `/reload` is not enough for the settings per character to be saved.
 
